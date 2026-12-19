@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex mode",
+    "description": "Adds a Codex mode permission preset — full file access, no approval prompts — and appends a persistent operating protocol to the system prompt while it is selected. Goals in Codex mode are persistent runs: the host gives each goal a wall-clock budget from its creation time (24 hours by default, configurable) and keeps continuing goal rounds. At the deadline the host blocks the goal with the code persistent-deadline; the next user message clears it so a fresh run can start. The protocol tells the model to manage its remaining time with the time-context readings, verify each round and try new approaches, and absorb mid-run steering. Turn it on from the new-conversation gate, the Permissions selector, or /codex on; the composer chip exits the mode, /codex off restores the previous preset and pauses the goal, and /codex status reports the budget and deadline. This changes permissions, guidance, and goal orchestration only: native long-running reasoning and audio/video understanding depend on the model and DSH adapter; persistent runs can use substantially more tokens, and they stop when the DSH process is closed."
+  }
+}

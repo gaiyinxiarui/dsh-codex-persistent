@@ -1,0 +1,64 @@
+{
+  "name": "dsh-codex-persistent",
+  "version": "1.1.0",
+  "type": "module",
+  "description": "Unofficial Codex-style mode for DeepSeek Harness: a full-access permission preset, an operating protocol, and persistent goal runs with a wall-clock budget.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "host.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.4.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-bundle",
+    "codex",
+    "codex-mode",
+    "permission-preset",
+    "agent-protocol",
+    "persistent",
+    "goals"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gaiyinxiarui/dsh-codex-persistent.git"
+  },
+  "homepage": "https://github.com/gaiyinxiarui/dsh-codex-persistent#readme",
+  "bugs": {
+    "url": "https://github.com/gaiyinxiarui/dsh-codex-persistent/issues"
+  },
+  "license": "MIT"
+}

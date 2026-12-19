@@ -1,0 +1,289 @@
+# dsh-codex-persistent
+
+**Codex-style autonomy for DeepSeek Harness.** An unofficial community bundle
+that adds a full-access permission preset, an operating protocol, and persistent
+goal runs with a wall-clock budget.
+
+Repository: <https://github.com/gaiyinxiarui/dsh-codex-persistent>
+
+> 中文简介：给 DeepSeek Harness 增加 Codex 风格的完全访问权限预设、持续作业协议和带墙钟预算的持久 Goal。非 OpenAI 或 DeepSeek 官方项目；权限很高，请只在信任的仓库中使用。
+
+> **Unofficial project.** Not affiliated with, endorsed by, or sponsored by
+> OpenAI or DeepSeek. "OpenAI", "Codex", "DeepSeek", and "DeepSeek Harness" are
+> trademarks of their respective owners and are used only to describe intent
+> and compatibility. See [NOTICE.md](NOTICE.md).
+
+> **High privilege.** The `codex` preset combines `danger-full-access` with the
+> `never` approval policy. Commands and file edits can run without per-action
+> prompts. Read [Safety and limits](#safety-and-limits) before enabling it.
+
+Tested with DeepSeek Harness `0.3.0-rc.4`. Declared DSH range:
+`>=0.2.2-rc.1 <0.4.0-0`.
+
+## Quick start
+
+1. Install the bundle (see [Install](#install)) and restart DSH.
+2. Start a new conversation. The start gate asks **Default mode** or **Codex
+   mode**.
+3. Pick Codex mode and describe the task. With the default configuration, the
+   first substantive message creates a persistent goal and the goal round driver
+   keeps working toward it.
+4. Leave the mode with the `Codex` chip above the composer or `/codex off`.
+   A running goal that the plugin paused is resumed when you re-enter the mode
+   in the same DSH process.
+5. Use `/codex status` for the mode, budget, and active deadline. `/codex on`
+   switches an existing conversation into the mode.
+
+No configuration is required; the defaults are the intended setup.
+
+## What it adds
+
+This is one bundle with three cooperating layers:
+
+1. **A `codex` permission preset.** It bundles `danger-full-access` with the
+   `never` approval policy, so a session using it has full file access and runs
+   commands without stopping for approval. It sits beside the shipped
+   `read-only`, `workspace-write`, and `danger-full-access` presets.
+2. **An operating protocol.** While the session's effective preset is `codex`,
+   the host appends the protocol to that agent's system prompt. It asks the
+   model to ground itself in the repository, plan with a todo list, make the
+   smallest correct change, verify with the project's own tests or build, work
+   autonomously, use subagents and worktrees when useful, and finish like a pull
+   request. Switching away removes the protocol on the next step.
+3. **Persistent goals.** An active goal in Codex mode is given a wall-clock
+   budget measured from its durable creation time (24 hours by default). The
+   host keeps a timer for it and blocks the goal with the stable reason code
+   `persistent-deadline` when the budget expires and continuation is armed.
+
+The plugin adds no model capability. Native single-request long-running
+reasoning, audio/video understanding, and model-specific features depend on the
+model and the DSH adapter.
+
+## Install
+
+This is a DeepSeek Harness bundle; it is not a standalone application and it is
+not an OpenAI plugin. You need a working DSH installation (Desktop or CLI) and a
+profile to install it into.
+
+From a checkout of this repository:
+
+1. Clone the repository to a path you keep:
+
+   ```sh
+   git clone https://github.com/gaiyinxiarui/dsh-codex-persistent.git
+   ```
+
+2. In your DSH profile directory (the directory containing the profile's
+   `package.json`), add the checkout as a linked dependency and add
+   `dsh-codex-persistent` to `dsh.profile.bundles`:
+
+   ```json
+   {
+     "dependencies": {
+       "dsh-codex-persistent": "link:/absolute/path/to/dsh-codex-persistent"
+     },
+     "dsh": {
+       "profile": {
+         "bundles": [
+           "...your existing bundles...",
+           "dsh-codex-persistent"
+         ]
+       }
+     }
+   }
+   ```
+
+   Keep the existing dependencies and bundle entries in your profile. If you
+   are replacing the earlier private `@local/codex-mode` package, replace its
+   dependency and bundle entry with the new name.
+
+3. From the profile directory, install dependencies with pnpm:
+
+   ```sh
+   pnpm install
+   ```
+
+4. Restart DSH. Open **Plugins** and confirm that `dsh-codex-persistent` is
+   active. If a page was already open, reload it once so the client bundle is
+   composed.
+
+The installation is deliberately a normal DSH bundle. Review the host/plugin
+code or use a dedicated profile first if you want to evaluate it before using it
+in your everyday profile.
+
+## How to use it
+
+- **Start gate** — a blank new conversation opens behind a dialog asking
+  Default mode or Codex mode. The dialog blocks the window and keeps the
+  keyboard inside it until you answer. Dismissing it archives the blank session
+  and returns to the New Session view.
+- **Composer chip** — a tinted `Codex` chip appears above the composer only in
+  Codex mode. It turns the mode off. It shows `∞` while a time-budgeted goal is
+  current and `Budget ended` when the host blocked a goal at its deadline.
+- **Commands** — in a conversation send `/codex on`, `/codex off`, or
+  `/codex status`. `off` restores the permission preset that was active before
+  `on` (falling back to `workspace-write`), pauses a running goal, and does
+  nothing if Codex mode is already off. `status` reports the preset, persistent
+  budget, and any active goal deadline.
+- **Permissions selector** — because Codex mode is a permission preset, the
+  shipped Permissions selector also lists it. Selecting it there has the same
+  effect; switching away pauses a running goal.
+- **Goal tools** — DSH's `/goal` tools remain the way to inspect, edit, pause,
+  resume, or clear goals. This plugin manages the mode and the wall-clock
+  budget; it does not replace those tools.
+
+## Configuration
+
+The bundle's patch mounts the plugin with these optional fields. Edit them in
+the profile patch layer if your setup differs:
+
+```yaml
+- id: codex-mode
+  name: 'dsh-codex-persistent'
+  config:
+    restorePreset: workspace-write  # used by /codex off when nothing was remembered
+    autoGoal: true                  # create a goal from the first substantive message
+    autoGoalRounds: 200             # round cap for auto goals when persistent is false
+    autoGoalMinChars: 12            # shorter messages count as steering, not objectives
+    persistent: true                # give Codex goals a wall-clock budget
+    persistentDeadlineMs: 86400000  # 24 hours from goal creation
+    persistentMaxGoalRounds: 2000   # auto-goal round cap while persistent is true
+```
+
+The permission preset id is fixed to `codex`: the host, the start gate, the
+chip, and the Permissions selector all refer to that id. The old `presetName`
+configuration field is not read.
+
+`persistent: false` disables the wall-clock timer and omits the persistent
+protocol section; automatic goals use `autoGoalRounds`. Non-positive or
+non-integer values for numeric fields fall back to their defaults rather than
+failing activation. There is no per-session switch to disable the budget while
+`persistent` is true.
+
+## Persistent runs
+
+The "give it one sentence and walk away" behaviour is a DSH **goal**: one
+objective per session that survives turns, restarts, and forks. The goal round
+driver queues another round when the agent is idle until the goal completes,
+blocks, or reaches its round cap. This plugin adds a wall-clock budget on top of
+that.
+
+- **Automatic goal.** With the default `autoGoal: true`, the first non-slash
+  user message of at least `autoGoalMinChars` characters in a Codex mode episode
+  creates a goal with that message as the objective. The check is a length
+  heuristic, not an objective classifier. Later messages steer the same goal.
+  Delegated child sessions do not auto-create goals.
+- **Budget.** `persistentDeadlineMs` (default 86400000, 24 hours) is measured
+  from the goal's `createdAt`. Editing a goal does not reset it; a new goal gets
+  a fresh budget. The budget is wall-clock time, not active time.
+- **Enforcement.** The host keeps one timer per agent with an active Codex goal.
+  If the budget expires while the goal is still active and armed, the host
+  blocks it with `blockedReason.code = 'persistent-deadline'`. A goal whose
+  continuation is disarmed waits; resuming it after the deadline blocks it then.
+- **Fresh run after the deadline.** On the next user message in Codex mode, a
+  goal blocked by `persistent-deadline` is cleared and the auto-goal marker is
+  reset. A substantive message can then auto-create a fresh goal.
+- **Round cap.** `persistentMaxGoalRounds` (default 2000) is the automatic
+  goal's round allowance. If it runs out before the wall-clock deadline, the
+  driver records its own round-limit blocker; this plugin does not auto-clear
+  that blocker.
+- **Model awareness.** The protocol shows the active goal's creation time,
+  budget, host deadline, and whether automatic rounds are armed. The protocol
+  asks the model to use DSH's time-context readings. The host enforces the
+  deadline whether or not the model tracks time.
+
+Rounds run only while the DSH process is open. There is no cloud VM or
+scheduler in this plugin. Closing the app stops the rounds, and an overdue goal
+will be blocked when it is resumed. After a session resume or fork, DSH
+intentionally disarms automatic continuation; use the goal bar or `/goal resume`
+to continue. A turn already in progress is allowed to finish after a deadline;
+no new automatic round starts after the goal is blocked.
+
+## Safety and limits
+
+- **Full access is intentional and real.** `danger-full-access` + `never` means
+  commands are unconfined and are not approved one by one. Use the mode in
+  trusted repositories, keep version control or backups, and switch to a
+  confined preset when you no longer want autonomy. The start gate carries its
+  own warning and `/codex on` reports the budget and token cost, but the model
+  can still make mistakes or take irreversible actions.
+- **Token use is not capped.** The budget is a wall-clock deadline plus a round
+  budget, not a spending or token limit. Persistent runs can consume
+  substantially more quota.
+- **The plugin adds no tools or sandbox.** Everything it asks for uses the
+  tools and services already mounted in DSH. It changes permissions, guidance,
+  and goal orchestration only.
+- **Mode is a permission preset.** Selecting the **Codex mode** entry in the
+  shipped Permissions selector is the same as entering the mode, and it grants
+  the same full-access/no-approval combination. Leaving through that selector
+  also pauses a running goal.
+- **Model authority.** Inside an automatic goal round with no human message in
+  that turn, the model cannot pause the goal and `blocked` is rejected until the
+  goal tool's required minimum consecutive rounds have passed. If a run must
+  stop immediately for a human decision, pause it from the goal bar or with
+  `/goal pause`. The protocol tells the model where to point the user.
+- **The gate is a UI guard, not a Host lock.** It covers the window and keeps
+  focus, but an API or automation client that bypasses the browser is not
+  stopped by it. Use another preset for those clients.
+- **Preset table replacement.** The bundle replaces the `permission` row's
+  preset table and repeats the shipped entries. If a later DSH release changes
+  its shipped table, update `cordis.patch.yml` to keep those presets available.
+- **No bundled Impeccable.** The protocol may mention the optional `impeccable`
+  skill, but the skill and its engine are not part of this package. See below.
+
+## Compatibility
+
+- Declared DSH range: `>=0.2.2-rc.1 <0.4.0-0`. The current release was loaded
+  and checked against DSH `0.3.0-rc.4`.
+- DSH 0.3 changed the permission-presets service: configured presets are read
+  through `catalog()` / `resolve()` rather than the old `names` property. The
+  plugin uses the new API and keeps a fallback for older DSH builds.
+- DSH is evolving quickly. If the plugin does not appear in the Plugins page, or
+  a host error is logged after a DSH upgrade, check the plugin's
+  `engines.dsh` range and the DSH upgrade guides for changed host APIs. The
+  protocol inserts its section through the current prompt-section API and is
+  evaluated at assembly time.
+- Client surfaces live in the composer and new-session areas. After installing
+  or updating the plugin, reload a page that was already open so the client
+  bundle is composed again.
+
+## Optional design companion: Impeccable
+
+When a session's skill catalog already contains a skill named `impeccable`, the
+protocol tells the model to load it for frontend/UI work, follow its design
+playbooks, run `critique` or `audit` before declaring UI work done, and use its
+deterministic detector on changed UI.
+
+[Impeccable](https://github.com/pbakaus/impeccable) is a separate project by
+Paul Bakaus / Renaissance Geek, licensed Apache-2.0. It is **not bundled**, not
+required, and this plugin is not affiliated with or endorsed by Impeccable.
+Install it separately from its own repository and follow that project's
+installation instructions and license. DSH's skill-only support means
+Impeccable's checks run when the model or user invokes them; the plugin does not
+install an automatic hook.
+
+## Development
+
+Requires Node.js 24 or newer for the tests.
+
+```sh
+node --test
+```
+
+The 19 host tests drive the plugin with fake permission and goal services and
+cover automatic goal creation, subagent suppression, mode transitions including
+knob-only changes, pause/resume matching, deadline blocking, pause failures,
+unload guards, and the optional Impeccable protocol pointer. Client rendering is
+not covered by the host test harness; verify the running page after a reload.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution notes and
+[SECURITY.md](SECURITY.md) for the security-reporting path.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Trademark information and third-party references
+are in [NOTICE.md](NOTICE.md).
+
+This repository contains original plugin code. It does not bundle third-party
+source code, OpenAI or DeepSeek logos, the Impeccable skill, or an Impeccable
+engine.

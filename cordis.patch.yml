@@ -1,0 +1,42 @@
+# Codex mode bundle.
+#
+# 1. Adds a `codex` permission preset next to the shipped ones. A preset bundles
+#    one sandbox mode with one approval policy, so selecting it in the
+#    Permissions selector (or running `/codex on`) grants full file access and
+#    stops approval prompts for that session.
+# 2. Mounts the protocol plugin. While the session's current preset is `codex`,
+#    the plugin appends the Codex operating protocol to that agent's system
+#    prompt; switching away removes it on the next step. Active goals in this
+#    preset are persistent runs with a wall-clock budget (24 hours by default).
+#
+# This row replaces the preset table, so it repeats the shipped entries and
+# only appends `codex`. Keep it in sync if a later DSH release changes the
+# shipped table.
+
+- id: permission
+  name: '@deepseek-ai/dsh-permission-presets'
+  config:
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+      danger-full-access:
+        sandbox: danger-full-access
+        approval: never
+      codex:
+        sandbox: danger-full-access
+        approval: never
+        name: Codex mode
+        description: Full file access with no approval prompts, plus the Codex operating protocol and persistent goals with a wall-clock budget (24 hours by default). Long autonomous runs can use substantially more tokens; switch back to Workspace write to be asked again.
+
+- insert:
+    - id: codex-mode
+      name: 'dsh-codex-persistent'
+      config:
+        restorePreset: workspace-write
+        persistent: true
+        persistentDeadlineMs: 86400000
+        persistentMaxGoalRounds: 2000
