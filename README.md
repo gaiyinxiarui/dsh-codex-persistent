@@ -6,6 +6,8 @@ goal runs with a wall-clock budget.
 
 Repository: <https://github.com/gaiyinxiarui/dsh-codex-persistent>
 
+npm: <https://www.npmjs.com/package/dsh-codex-persistent>
+
 > 中文简介：给 DeepSeek Harness 增加 Codex 风格的完全访问权限预设、持续作业协议和带墙钟预算的持久 Goal。非 OpenAI 或 DeepSeek 官方项目；权限很高，请只在信任的仓库中使用。
 
 > **Unofficial project.** Not affiliated with, endorsed by, or sponsored by
@@ -65,7 +67,24 @@ This is a DeepSeek Harness bundle; it is not a standalone application and it is
 not an OpenAI plugin. You need a working DSH installation (Desktop or CLI) and a
 profile to install it into.
 
-From a checkout of this repository:
+### From npm
+
+The package is published on npm as `dsh-codex-persistent`. In DSH, open
+**Plugins → Add plugin** and enter the package name:
+
+```text
+dsh-codex-persistent
+```
+
+Use the package source that matches your network. The public npm registry is
+canonical; a local mirror may take a few minutes to sync a newly published
+version. Installing the package into your profile with
+`npm install dsh-codex-persistent`, or with your profile's package manager, is
+equivalent.
+
+### From a checkout
+
+If you want to inspect or develop the code first:
 
 1. Clone the repository to a path you keep:
 
