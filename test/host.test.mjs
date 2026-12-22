@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { apply } from '../host.js'
+import { apply, trimToolResultContent } from '../host.js'
 
 const DEADLINE_CODE = 'persistent-deadline'
 
@@ -25,7 +25,7 @@ function goalView(overrides = {}) {
   }
 }
 
-function createHarness({ config = {}, agents: agentSpecs = [], goal = null, failPause = false } = {}) {
+function createHarness({ config = {}, agents: agentSpecs = [], goal = null, failPause = false, services = {} } = {}) {
   const listeners = new Map()
   const cleanups = []
   const commands = []
@@ -175,6 +175,7 @@ function createHarness({ config = {}, agents: agentSpecs = [], goal = null, fail
     get(name) {
       if (name === 'permissionPresets') return presetService
       if (name === 'goals') return goalService
+      if (Object.prototype.hasOwnProperty.call(services, name)) return services[name]
       return undefined
     },
     on(name, listener) {
@@ -218,9 +219,13 @@ function createHarness({ config = {}, agents: agentSpecs = [], goal = null, fail
             callback({
               systemPrompt: {
                 section(definition) {
-                  sections.set(agent, definition)
+                  const definitions = sections.get(agent) ?? []
+                  definitions.push(definition)
+                  sections.set(agent, definitions)
                   return () => {
-                    if (sections.get(agent) === definition) sections.delete(agent)
+                    const index = definitions.indexOf(definition)
+                    if (index >= 0) definitions.splice(index, 1)
+                    if (definitions.length === 0) sections.delete(agent)
                   }
                 },
               },
@@ -252,9 +257,31 @@ function createHarness({ config = {}, agents: agentSpecs = [], goal = null, fail
     return commands[0]
   }
   const sectionText = (id) => {
-    const definition = sections.get(agent(id))
-    assert.ok(definition, `missing protocol section for "${id}"`)
-    return definition.text()
+    const definitions = sections.get(agent(id)) ?? []
+    return definitions.map(definition => definition.text()).filter(Boolean).join('\n')
+  }
+  const sectionTexts = (id) => {
+    const definitions = sections.get(agent(id)) ?? []
+    return definitions.map(definition => ({ name: definition.name, text: definition.text() }))
+  }
+  const runPreStep = async (id = 'a', messages = []) => {
+    const target = agent(id)
+    const payload = {
+      agent: target,
+      messages,
+      turn: 1,
+      step: 1,
+      signal: new AbortController().signal,
+      modelSelection: { provider: 'test', model: 'test' },
+    }
+    let index = 0
+    const next = async () => {
+      const entries = listeners.get('agent/pre-step') ?? []
+      if (index >= entries.length) return { kind: 'enter', messages }
+      const listener = entries[index++]
+      return listener(payload, next)
+    }
+    return next()
   }
   const switchPreset = (id, name) => {
     const target = agent(id)
@@ -303,6 +330,8 @@ function createHarness({ config = {}, agents: agentSpecs = [], goal = null, fail
     addAgent,
     agent,
     sectionText,
+    sectionTexts,
+    runPreStep,
     command,
     switchPreset,
     knobEvent,
@@ -694,6 +723,182 @@ test('the protocol points UI work at the optional impeccable skill', async () =>
     assert.ok(text.includes('`impeccable` skill'))
     assert.match(text, /PRODUCT\.md or DESIGN\.md/)
     assert.match(text, /critique or audit/)
+  } finally {
+    await h.dispose()
+  }
+})
+
+test('trimToolResultContent keeps only the configured head and tail', () => {
+  const blocks = [
+    { type: 'text', text: 'A'.repeat(3000) },
+    { type: 'image', attachment: { id: 'keep-me' } },
+    { type: 'text', text: 'B'.repeat(3000) },
+  ]
+  const trimmed = trimToolResultContent(blocks, 100, 40)
+  assert.ok(trimmed)
+  assert.equal(trimmed.filter(block => block.type === 'image').length, 1)
+  const text = trimmed.filter(block => block.type === 'text').map(block => block.text).join('')
+  assert.ok(text.length < 1000)
+  assert.ok(text.includes('Codex mode'))
+  assert.ok(text.startsWith('A'.repeat(100)))
+  assert.ok(text.endsWith('B'.repeat(40)))
+  assert.equal(trimToolResultContent([{ type: 'text', text: 'short' }], 100, 40), null)
+})
+
+test('context guard prunes oversized tool results early, before the hard limit', async () => {
+  const state = { window: 1_000_000, total: 560_000 }
+  const tokenMeter = {
+    measure: () => ({ totalTokens: state.total }),
+    contextPressure: () => ({ contextWindow: state.window, pressureTokens: state.total }),
+    estimateMessage: () => 0,
+  }
+  let prunes = 0
+  const toolResultPruner = {
+    pruneSession() {
+      prunes += 1
+      state.total = 300_000
+      return {}
+    },
+  }
+  const h = createHarness({
+    agents: [{ id: 'a', preset: 'codex' }],
+    config: { autoGoal: false },
+    services: { tokenMeter, toolResultPruner },
+  })
+  h.agent('a').options = { maxTokens: 256_000 }
+  try {
+    const decision = await h.runPreStep('a')
+    assert.equal(decision.kind, 'enter')
+    assert.equal(prunes, 1)
+    assert.equal(h.calls.block.length, 0)
+  } finally {
+    await h.dispose()
+  }
+})
+
+test('context guard does an emergency deep prune before blocking', async () => {
+  const state = { window: 1_000_000, total: 800_000 }
+  const tokenMeter = {
+    measure: () => ({ totalTokens: state.total }),
+    contextPressure: () => ({ contextWindow: state.window, pressureTokens: state.total }),
+    estimateMessage: () => 250,
+  }
+  const h = createHarness({
+    agents: [{ id: 'a', preset: 'codex' }],
+    config: { autoGoal: false },
+    services: { tokenMeter },
+  })
+  const original = {
+    id: 'tool-message',
+    role: 'tool',
+    source: { kind: 'tool', callId: 'call-1' },
+    content: [{ type: 'text', text: 'X'.repeat(6000) }],
+  }
+  const event = { type: 'tool/result', seq: 12, data: { message: original } }
+  const appended = []
+  const target = h.agent('a')
+  target.options = { maxTokens: 256_000 }
+  target.session.surface = { nodes: [12] }
+  target.session.eventAt = seq => (seq === 12 ? event : undefined)
+  target.session.deriveEventMessage = item => item.data.message
+  target.session.append = (type, data, options) => {
+    appended.push({ type, data, options })
+    if (type === 'tool/result') state.total = 300_000
+    return { seq: 100 + appended.length }
+  }
+  try {
+    const decision = await h.runPreStep('a')
+    assert.equal(decision.kind, 'enter')
+    assert.equal(h.calls.block.length, 0)
+    assert.equal(appended[0].type, 'compaction/prune')
+    assert.equal(appended[1].type, 'tool/result')
+    assert.equal(appended[1].options.surfaceOp.op, 'replace')
+    assert.ok(appended[1].data.message.content[0].text.length < 6000)
+    assert.match(appended[1].data.message.content[0].text, /Codex mode/)
+  } finally {
+    await h.dispose()
+  }
+})
+
+test('context guard blocks an unfixable oversized request instead of sending it', async () => {
+  const state = { window: 1_000_000, total: 800_000 }
+  const tokenMeter = {
+    measure: () => ({ totalTokens: state.total }),
+    contextPressure: () => ({ contextWindow: state.window, pressureTokens: state.total }),
+    estimateMessage: () => 0,
+  }
+  const h = createHarness({
+    agents: [{ id: 'a', preset: 'codex' }],
+    goal: goalView(),
+    config: { autoGoal: false },
+    services: { tokenMeter },
+  })
+  h.agent('a').options = { maxTokens: 256_000 }
+  try {
+    await assert.rejects(
+      () => h.runPreStep('a'),
+      error => error.code === 'CODEX_CONTEXT_LIMIT' && /before it was sent/.test(error.message),
+    )
+    assert.equal(h.calls.block.length, 1)
+    assert.equal(h.calls.block[0].reason.code, 'codex-context-limit')
+    assert.equal(h.getGoal().phase, 'blocked')
+    assert.equal(h.warnings.length, 0)
+  } finally {
+    await h.dispose()
+  }
+})
+
+test('a context-blocked goal is cleared only after the pressure is low enough', async () => {
+  const state = { window: 1_000_000, total: 800_000 }
+  const tokenMeter = {
+    measure: () => ({ totalTokens: state.total }),
+    contextPressure: () => ({ contextWindow: state.window, pressureTokens: state.total }),
+    estimateMessage: () => 0,
+  }
+  const h = createHarness({
+    agents: [{ id: 'a', preset: 'codex' }],
+    goal: goalView({
+      phase: 'blocked',
+      activation: 'disarmed',
+      blockedReason: { code: 'codex-context-limit', message: 'context guard' },
+    }),
+    config: { autoGoal: true },
+    services: { tokenMeter },
+  })
+  h.agent('a').options = { maxTokens: 256_000 }
+  try {
+    h.userMessage('a', 'Please continue after the context was reduced')
+    await flush()
+    assert.equal(h.calls.clear.length, 0)
+    assert.equal(h.getGoal().phase, 'blocked')
+
+    state.total = 100_000
+    h.userMessage('a', 'Please continue after the context was reduced')
+    await flush()
+    assert.equal(h.calls.clear.length, 1)
+    assert.equal(h.getGoal().phase, 'active')
+  } finally {
+    await h.dispose()
+  }
+})
+
+test('protocol and live run state are separate system-prompt sections', async () => {
+  const createdAt = Date.now() - 5000
+  const h = createHarness({
+    agents: [{ id: 'a', preset: 'codex' }],
+    config: { persistent: true, persistentDeadlineMs: 60_000 },
+    goal: goalView({ createdAt }),
+  })
+  try {
+    const entries = h.sectionTexts('a')
+    assert.deepEqual(entries.map(entry => entry.name), ['codex:mode', 'codex:run-state'])
+    const mode = entries[0].text
+    const state = entries[1].text
+    const deadline = new Date(createdAt + 60_000).toISOString()
+    assert.match(mode, /Persistent run/)
+    assert.ok(!mode.includes(deadline), 'the static protocol must not carry a changing deadline')
+    assert.ok(state.includes(deadline))
+    assert.match(state, /automatic rounds armed/)
   } finally {
     await h.dispose()
   }

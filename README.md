@@ -40,7 +40,7 @@ No configuration is required; the defaults are the intended setup.
 
 ## What it adds
 
-This is one bundle with three cooperating layers:
+This is one bundle with four cooperating layers:
 
 1. **A `codex` permission preset.** It bundles `danger-full-access` with the
    `never` approval policy, so a session using it has full file access and runs
@@ -56,6 +56,11 @@ This is one bundle with three cooperating layers:
    budget measured from its durable creation time (24 hours by default). The
    host keeps a timer for it and blocks the goal with the stable reason code
    `persistent-deadline` when the budget expires and continuation is armed.
+4. **A context guard.** Before a Codex step is sent, the plugin prunes bulky
+   tool output early, then checks the request after DSH's compaction listeners
+   have run. If the request still would not fit the model window, it blocks the
+   goal and stops before sending an oversized request. See
+   [Long context and the context guard](#long-context-and-the-context-guard).
 
 The plugin adds no model capability. Native single-request long-running
 reasoning, audio/video understanding, and model-specific features depend on the
@@ -167,6 +172,11 @@ the profile patch layer if your setup differs:
     persistent: true                # give Codex goals a wall-clock budget
     persistentDeadlineMs: 86400000  # 24 hours from goal creation
     persistentMaxGoalRounds: 2000   # auto-goal round cap while persistent is true
+    contextGuard: true              # guard oversized requests in Codex mode
+    earlyPruneRatio: 0.55            # prune bulky tool output at 55% of the window; 0 disables
+    contextGuardHeadroomTokens: 32768 # margin below contextWindow minus reserved output
+    emergencyPruneHeadChars: 1024     # deeper fallback trim: head kept
+    emergencyPruneTailChars: 256      # deeper fallback trim: tail kept
 ```
 
 The permission preset id is fixed to `codex`: the host, the start gate, the
@@ -178,6 +188,13 @@ protocol section; automatic goals use `autoGoalRounds`. Non-positive or
 non-integer values for numeric fields fall back to their defaults rather than
 failing activation. There is no per-session switch to disable the budget while
 `persistent` is true.
+
+`contextGuard: false` disables the context guard. `earlyPruneRatio` accepts a
+fraction from 0 to less than 1; 0 turns off model-free early pruning. The guard
+is inactive when the DSH profile does not provide `tokenMeter`. Without the
+separate `toolResultPruner` service the early trim is skipped, but the deeper
+fallback and hard guard still work. The head/tail settings apply only to that
+deeper fallback trim.
 
 ## Persistent runs
 
@@ -218,6 +235,49 @@ intentionally disarms automatic continuation; use the goal bar or `/goal resume`
 to continue. A turn already in progress is allowed to finish after a deadline;
 no new automatic round starts after the goal is blocked.
 
+## Long context and the context guard
+
+DSH owns model context compaction: its `dsh-compaction-basic` backend
+automatically condenses old history and has a `/compact` command. This plugin
+adds a guard around that for Codex mode:
+
+- **Early trims.** Once a Codex step is near `earlyPruneRatio` (default 55% of
+  the context window), the plugin uses DSH's `toolResultPruner` to shrink
+  oversized tool results without a model call. This happens well before DSH's
+  normal compaction pressure threshold, so large logs and test dumps do not
+  keep consuming the window.
+- **Guard after compaction.** On every Codex step the guard waits for DSH's
+  compaction listeners to finish, then measures the remaining request with
+  `ctx.tokenMeter`. If the request is within `contextGuardHeadroomTokens` of
+  `contextWindow - reserved completion`, it performs a deeper deterministic
+  tool-result trim (`emergencyPruneHeadChars` / `emergencyPruneTailChars`).
+  If that is still not enough, the guard steps down to smaller head/tail
+  budgets before giving up.
+- **Never send a doomed request.** If the request still would not fit, the
+  guard blocks the active goal with
+  `blockedReason.code = 'codex-context-limit'` and raises an error before any
+  model call. It does not retry the oversized request. A context-blocked goal
+  is cleared automatically only once the session has actually become small
+  enough for the next message. `/codex status` shows the current estimated
+  context use.
+- **Smaller prompt updates.** The operating protocol is a static system-prompt
+  section. Changing goal facts (deadline and activation) live in a separate
+  small section, so a goal change does not append another copy of the whole
+  protocol to the conversation.
+- **When compaction is broken.** DSH's summarizer normally uses the model that
+  produced the last assistant message. If that model becomes rate-limited or
+  unavailable, compaction can fail even after switching to a new model; the
+  same old model keeps failing while the new model has not yet answered. In
+  that case configure `summarizationProvider` / `summarizationModel` for DSH
+  compaction, wait for the limit to reset, or start a new session. The context
+  guard stops before repeating the oversized request; it does not override
+  DSH's compaction-route selection.
+- **Limits of the guard.** Only tool-result text can be trimmed without a
+  model call. It cannot shrink the system prompt, tool schemas, user messages,
+  or assistant prose. DSH's compaction remains necessary for real
+  summarization; if it cannot make enough room, the guard fails safely instead
+  of hammering the API with the same request.
+
 ## Safety and limits
 
 - **Full access is intentional and real.** `danger-full-access` + `never` means
@@ -231,7 +291,7 @@ no new automatic round starts after the goal is blocked.
   substantially more quota.
 - **The plugin adds no tools or sandbox.** Everything it asks for uses the
   tools and services already mounted in DSH. It changes permissions, guidance,
-  and goal orchestration only.
+  goal orchestration, and context safety.
 - **Mode is a permission preset.** Selecting the **Codex mode** entry in the
   shipped Permissions selector is the same as entering the mode, and it grants
   the same full-access/no-approval combination. Leaving through that selector
@@ -289,11 +349,13 @@ Requires Node.js 24 or newer for the tests.
 node --test
 ```
 
-The 19 host tests drive the plugin with fake permission and goal services and
+The 25 host tests drive the plugin with fake permission and goal services and
 cover automatic goal creation, subagent suppression, mode transitions including
 knob-only changes, pause/resume matching, deadline blocking, pause failures,
-unload guards, and the optional Impeccable protocol pointer. Client rendering is
-not covered by the host test harness; verify the running page after a reload.
+unload guards, the optional Impeccable protocol pointer, the context guard,
+early/emergency tool-result pruning, blocked-goal recovery, and the split
+protocol/run-state prompt sections. Client rendering is not covered by the host
+test harness; verify the running page after a reload.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution notes and
 [SECURITY.md](SECURITY.md) for the security-reporting path.
@@ -303,6 +365,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution notes and
 MIT. See [LICENSE](LICENSE). Trademark information and third-party references
 are in [NOTICE.md](NOTICE.md).
 
-This repository contains original plugin code. It does not bundle third-party
-source code, OpenAI or DeepSeek logos, the Impeccable skill, or an Impeccable
-engine.
+The context-trimming helper is adapted from DSH's MIT-licensed tool-result
+pruner with attribution in [NOTICE.md](NOTICE.md); the rest is original plugin
+code. This repository does not bundle the DSH application, OpenAI or DeepSeek
+logos, the Impeccable skill, or an Impeccable engine.

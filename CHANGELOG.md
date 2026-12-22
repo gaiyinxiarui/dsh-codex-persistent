@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.0 — 2026-12-22
+
+- Added a Codex context guard. It prunes oversized tool results early, waits
+  for DSH's compaction listeners, and then measures the remaining request with
+  `tokenMeter`. If the request still will not fit, it blocks the goal with
+  `codex-context-limit` and raises an actionable error before the oversized
+  model request is sent. A context-blocked goal only clears after pressure
+  actually drops.
+- Added an emergency model-free tool-result trim that uses DSH's
+  `compaction/prune` + replacement protocol and only runs after normal
+  compaction leaves the context too large.
+- Split the static Codex protocol from live goal facts into separate prompt
+  sections, avoiding a full protocol re-injection on every goal change.
+- Added context-discipline guidance to the protocol and context figures to
+  `/codex status`.
+- Added configuration for the guard: `contextGuard`, `earlyPruneRatio`,
+  `contextGuardHeadroomTokens`, `emergencyPruneHeadChars`, and
+  `emergencyPruneTailChars`.
+- Added tests for early/emergency pruning, guarding, blocked-goal recovery,
+  and prompt-section separation (25 host tests).
+
 ## 1.1.0 — 2026-12-19
 
 First public release prep.

@@ -47,6 +47,23 @@ const MAX_TIMER_DELAY_MS = 2147483647
 /** Backoff when a goal read or deadline block fails transiently. */
 const RETRY_DELAY_MS = 60_000
 
+/** Durable blocked code for a goal stopped by the pre-request context guard. */
+const CONTEXT_GUARD_BLOCK_CODE = 'codex-context-limit'
+
+/** Error code used when the context guard refuses to send an oversized request. */
+const CONTEXT_GUARD_ERROR_CODE = 'CODEX_CONTEXT_LIMIT'
+
+/** Default context-window fraction that activates model-free tool-result pruning. */
+const DEFAULT_EARLY_PRUNE_RATIO = 0.55
+
+/** Space kept below contextWindow minus the request's completion reservation. */
+const DEFAULT_CONTEXT_HEADROOM_TOKENS = 32_768
+
+/** Bounds for the emergency tool-result trim used only after compaction leaves the context full. */
+const DEFAULT_EMERGENCY_HEAD_CHARS = 1024
+const DEFAULT_EMERGENCY_TAIL_CHARS = 256
+const CONTEXT_PRUNE_MARKER = '\n\n[... tool result context pruned by Codex mode ...]\n\n'
+
 /** Services this plugin requires before it applies. */
 export const inject = ['agents']
 
@@ -107,6 +124,22 @@ Follow it on every turn:
    branches. Keep one writer per file.
 7. Finish like a pull request: what changed and why, where (file:line), how it
    was verified, and what is still open. No filler.
+
+### Context discipline
+
+- Keep working context lean: read only the ranges you need, avoid dumping whole
+  files or logs, and summarize large command output instead of repeating it.
+- The host condenses old history into checkpoints and may prune oversized tool
+  results without a model call. Treat a checkpoint as established context;
+  continue from it instead of re-reading or restating covered work.
+- If the host reports context pressure or the context guard stops a request, do
+  not retry the same oversized request, spawn parallel work, or start over.
+  Tell the user plainly that the context is full, which model or route failed
+  if known, and ask them to switch to a working model with enough context, run
+  /compact, or start a new session.
+- If a goal is blocked with code \`codex-context-limit\`, leave it blocked until
+  the user reduces context. Only continue after an explicit new message and a
+  fresh request that fits the context window.
 
 ### Building something visual or interactive
 
@@ -212,6 +245,9 @@ the goal bar or with \`/goal resume\`.
   human turn allows it.
 - Persistent runs can consume a great deal of token quota. Prefer efficient,
   verified progress over busywork.
+- The host can block this goal with code \`codex-context-limit\` before sending a
+  request that would exceed the context window. Do not resume it; wait for the
+  user to reduce context and clear the blocker.
 - The current time is available in the conversation's time-context readings
   (and in any clock/time tool the session offers); use the latest reading to
   manage the remaining budget.`
@@ -225,6 +261,80 @@ function stringField(config, key, fallback) {
 /** Read a positive safe integer from the row config. */
 function positiveInteger(value, fallback) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback
+}
+
+/** Read a safe non-negative integer from the row config. */
+function nonNegativeInteger(value, fallback) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : fallback
+}
+
+/** Read a ratio in (0, 1) from the row config. */
+function ratioField(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value < 1 ? value : fallback
+}
+
+/** Format a token count for status and guard messages. */
+function formatTokenCount(value) {
+  return String(Math.max(0, Math.round(Number(value) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
+/** Count Unicode code points without splitting a surrogate pair. */
+function countCodePoints(text) {
+  return Array.from(text).length
+}
+
+/** Count all text in a content-block array using the pruner's character budget. */
+function measureTextBlocks(blocks) {
+  let chars = 0
+  for (const block of blocks ?? []) {
+    if (block !== null && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') {
+      chars += countCodePoints(block.text)
+    }
+  }
+  return chars
+}
+
+/**
+ * Trim the middle of over-budget tool-result text while keeping other content
+ * blocks in order. This mirrors the documented compaction/prune semantics:
+ * only tool-result text is eligible and the marker replaces one contiguous span.
+ * Adapted from DSH's MIT-licensed tool-result pruner (Copyright (c) 2026
+ * DeepSeek); see NOTICE.md for the attribution and license.
+ * @returns the shortened content blocks, or null when the content already fits.
+ */
+export function trimToolResultContent(blocks, headChars, tailChars) {
+  const totalChars = measureTextBlocks(blocks)
+  const markerChars = countCodePoints(CONTEXT_PRUNE_MARKER)
+  const budget = headChars + markerChars + tailChars
+  if (totalChars <= budget) return null
+
+  const removedStart = headChars
+  const removedEnd = totalChars - tailChars
+  const pruned = []
+  let consumed = 0
+  let markerInserted = false
+  for (const block of blocks) {
+    if (block === null || typeof block !== 'object' || block.type !== 'text' || typeof block.text !== 'string') {
+      pruned.push(block)
+      continue
+    }
+    const points = Array.from(block.text)
+    const blockStart = consumed
+    const blockEnd = blockStart + points.length
+    const headEnd = Math.min(points.length, Math.max(0, removedStart - blockStart))
+    const tailStart = Math.min(points.length, Math.max(0, removedEnd - blockStart))
+    const marker = blockStart < removedEnd && blockEnd > removedStart && !markerInserted ? CONTEXT_PRUNE_MARKER : ''
+    if (marker !== '') markerInserted = true
+    const text = points.slice(0, headEnd).join('') + marker + points.slice(tailStart).join('')
+    if (text.length > 0) pruned.push({ ...block, text })
+    consumed = blockEnd
+  }
+  if (!markerInserted) throw new Error('tool-result context prune: failed to locate the removed text span')
+  const afterChars = measureTextBlocks(pruned)
+  if (afterChars > budget || afterChars >= totalChars) {
+    throw new Error('tool-result context prune: replacement must be smaller and within its budget')
+  }
+  return pruned
 }
 
 /** Render a duration for prompts and command output. */
@@ -282,6 +392,14 @@ function deadlineBlockedRunText(view) {
     + 'the next user message clears it so a fresh goal can start.'
 }
 
+/** Tell the model not to fight a goal the context guard stopped. */
+function contextBlockedRunText(view) {
+  return `The previous persistent goal \`${view.id}\` is blocked by the Codex context guard: `
+    + `${view.blockedReason?.message ?? 'the context window is full'}. Do not resume it. `
+    + 'Wait for the user to reduce context (for example with /compact, a model with a larger '
+    + 'window, or a new session), then clear the blocked goal and continue.'
+}
+
 /**
  * Register the Codex mode command and per-agent protocol section.
  * @param ctx - the plugin context.
@@ -297,6 +415,11 @@ export function apply(ctx, config = {}) {
   const persistent = config?.persistent !== false
   const persistentDeadlineMs = positiveInteger(config?.persistentDeadlineMs, DEFAULT_PERSISTENT_DEADLINE_MS)
   const persistentMaxGoalRounds = positiveInteger(config?.persistentMaxGoalRounds, DEFAULT_PERSISTENT_MAX_ROUNDS)
+  const contextGuard = config?.contextGuard !== false
+  const earlyPruneRatio = ratioField(config?.earlyPruneRatio, DEFAULT_EARLY_PRUNE_RATIO)
+  const contextGuardHeadroomTokens = positiveInteger(config?.contextGuardHeadroomTokens, DEFAULT_CONTEXT_HEADROOM_TOKENS)
+  const emergencyPruneHeadChars = nonNegativeInteger(config?.emergencyPruneHeadChars, DEFAULT_EMERGENCY_HEAD_CHARS)
+  const emergencyPruneTailChars = nonNegativeInteger(config?.emergencyPruneTailChars, DEFAULT_EMERGENCY_TAIL_CHARS)
   const goalRounds = persistent ? persistentMaxGoalRounds : autoGoalRounds
   const presetName = CODEX_PRESET
 
@@ -316,6 +439,224 @@ export function apply(ctx, config = {}) {
     } catch {
       return undefined
     }
+  }
+
+  /** Resolve optional context services lazily as well. */
+  const tokenMeter = () => {
+    try {
+      return ctx.get('tokenMeter')
+    } catch {
+      return undefined
+    }
+  }
+
+  const toolResultPruner = () => {
+    try {
+      return ctx.get('toolResultPruner')
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Keep context-guard failures in the log without interrupting normal operation. */
+  const warn = (message, error) => {
+    const detail = error === undefined ? '' : `: ${error instanceof Error ? error.message : String(error)}`
+    ctx.logger?.warn?.(`codex-mode: ${message}${detail}`)
+  }
+
+  /** Read the current request pressure and capacity for one agent. */
+  const contextInfo = (agent) => {
+    const meter = tokenMeter()
+    if (meter === undefined || typeof meter.measure !== 'function') return undefined
+    let measurement
+    try {
+      measurement = meter.measure(agent.session)
+    } catch {
+      return undefined
+    }
+    let pressure
+    try {
+      pressure = meter.contextPressure?.(agent.session)
+    } catch {
+      pressure = undefined
+    }
+    let contextWindow = positiveInteger(pressure?.contextWindow, 0)
+    if (contextWindow === 0) {
+      try {
+        contextWindow = positiveInteger(agent.session.requestContext?.()?.contextWindow, 0)
+      } catch {
+        contextWindow = 0
+      }
+    }
+    if (contextWindow === 0) return undefined
+    let reserved = 0
+    try {
+      reserved = positiveInteger(agent.session.requestHeader?.()?.config?.maxTokens, 0)
+    } catch {
+      reserved = 0
+    }
+    if (reserved === 0) reserved = positiveInteger(agent.options?.maxTokens, 0)
+    const total = Number(measurement?.totalTokens)
+    if (!Number.isFinite(total)) return undefined
+    return {
+      meter,
+      total,
+      contextWindow,
+      reserved,
+      hardLimit: contextWindow - reserved - contextGuardHeadroomTokens,
+    }
+  }
+
+  /** Estimate the messages that have not entered the durable surface yet. */
+  const estimateIncoming = (meter, messages) => {
+    if (!Array.isArray(messages)) return 0
+    let tokens = 0
+    for (const message of messages) {
+      try {
+        const estimate = meter.estimateMessage?.(message)
+        if (Number.isFinite(estimate)) tokens += estimate
+      } catch {
+        // An estimate failure should not block the normal step.
+      }
+    }
+    return tokens
+  }
+
+  /**
+   * Emergency model-free pruning: replace every oversized tool-result text
+   * block with a much shorter head/marker/tail version. The replacements use
+   * the same durable `compaction/prune` + surface replacement protocol as
+   * DSH's own pruner, so token accounting stays consistent.
+   */
+  const pruneToolResultsTo = (agent, headChars, tailChars) => {
+    const session = agent?.session
+    if (session === undefined
+      || !Array.isArray(session.surface?.nodes)
+      || typeof session.eventAt !== 'function'
+      || typeof session.deriveEventMessage !== 'function'
+      || typeof session.append !== 'function'
+      || headChars + tailChars <= 0) return 0
+    const meter = tokenMeter()
+    let count = 0
+    for (const seq of [...session.surface.nodes]) {
+      const event = session.eventAt(seq)
+      if (event?.type !== 'tool/result') continue
+      let original
+      try {
+        original = session.deriveEventMessage(event)
+      } catch {
+        continue
+      }
+      let content
+      try {
+        content = trimToolResultContent(original.content, headChars, tailChars)
+      } catch (error) {
+        warn('could not trim a tool result for the context guard', error)
+        break
+      }
+      if (content === null) continue
+      const message = { ...original, content }
+      try {
+        let shadowedTokenCount = 0
+        if (meter !== undefined && typeof meter.estimateMessage === 'function') {
+          try {
+            shadowedTokenCount = meter.estimateMessage(original)
+          } catch {
+            shadowedTokenCount = 0
+          }
+        }
+        session.append('compaction/prune', {
+          shadowedRange: { start: seq, end: seq },
+          shadowedSeqs: [seq],
+          shadowedTokenCount,
+        })
+        session.append('tool/result', { ...event.data, message }, {
+          surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },
+          sourceEventSeqs: [seq],
+        })
+        count += 1
+      } catch (error) {
+        warn('could not record an emergency context prune', error)
+        break
+      }
+    }
+    return count
+  }
+
+  /**
+   * Guard one Codex-mode step. It runs after the automatic compaction chain
+   * (by calling `next()` first). At lower pressure it prunes oversized tool
+   * results without a model call; near the hard limit it performs a deeper
+   * deterministic trim; if the request still cannot fit, it blocks the active
+   * goal and refuses to send the doomed request.
+   */
+  const guardContext = (agent, messages) => {
+    if (!contextGuard) return
+    let info = contextInfo(agent)
+    if (info === undefined || !(info.hardLimit > 0)) return
+    const incoming = estimateIncoming(info.meter, messages)
+
+    if (earlyPruneRatio > 0
+      && info.total + incoming >= Math.floor(info.contextWindow * earlyPruneRatio)) {
+      const pruner = toolResultPruner()
+      if (pruner !== undefined && typeof pruner.pruneSession === 'function') {
+        try {
+          pruner.pruneSession(agent.session)
+        } catch (error) {
+          warn('early tool-result prune failed', error)
+        }
+        const next = contextInfo(agent)
+        if (next !== undefined) info = next
+      }
+    }
+    if (info.total + incoming < info.hardLimit) return
+
+    // Try the configured trim first. If the request still will not fit, step
+    // down through smaller head/tail budgets instead of giving up or dropping
+    // whole messages. Only tool-result text is touched.
+    const levels = [[emergencyPruneHeadChars, emergencyPruneTailChars]]
+    for (const [head, tail] of [[256, 64], [96, 24]]) {
+      const previous = levels[levels.length - 1]
+      const next = [Math.min(previous[0], head), Math.min(previous[1], tail)]
+      if (next[0] !== previous[0] || next[1] !== previous[1]) levels.push(next)
+    }
+    for (const [head, tail] of levels) {
+      if (info.total + incoming < info.hardLimit || head + tail <= 0) break
+      const replaced = pruneToolResultsTo(agent, head, tail)
+      if (replaced === 0) continue
+      ctx.logger?.info?.(`codex-mode: context guard trimmed ${replaced} oversized tool result(s) to ${head}+${tail} chars`)
+      const next = contextInfo(agent)
+      if (next !== undefined) info = next
+    }
+    if (info.total + incoming < info.hardLimit) return
+
+    const total = info.total + incoming
+    const goal = goalOf(agent)
+    const goalService = goals()
+    let blocked = false
+    if (goal !== undefined && goal !== null && goal.phase === 'active' && goalService !== undefined) {
+      const reason = {
+        code: CONTEXT_GUARD_BLOCK_CODE,
+        message: `The Codex context guard stopped this run before a request that would exceed the context window: about ${formatTokenCount(total)} prompt tokens after compaction and emergency pruning, safe limit ${formatTokenCount(info.hardLimit)}. Switch to a working or larger-context model, run /compact, or start a new session, then clear this goal and continue.`,
+      }
+      try {
+        goalService.block(agent, { id: goal.id, revision: goal.revision }, reason)
+        blocked = true
+      } catch (error) {
+        warn('could not block the goal after the context guard stopped a request', error)
+      }
+    }
+    const error = new Error(
+      'Codex mode stopped this request before it was sent. Even after automatic compaction and emergency '
+      + `tool-output pruning, the next request would need about ${formatTokenCount(total)} prompt tokens; `
+      + `the safe limit is ${formatTokenCount(info.hardLimit)} (context window ${formatTokenCount(info.contextWindow)}, `
+      + `reserved completion ${formatTokenCount(info.reserved)}, headroom ${formatTokenCount(contextGuardHeadroomTokens)}). `
+      + 'Automatic compaction may be failing because the last model that answered is rate-limited or unavailable. '
+      + 'Switch to a working model, run /compact, or start a new session. '
+      + (blocked ? 'The active goal was blocked to prevent repeated calls.' : 'No oversized request was sent.'),
+    )
+    error.code = CONTEXT_GUARD_ERROR_CODE
+    throw error
   }
 
   /** @returns the session's current preset name, or undefined when unavailable. */
@@ -371,26 +712,34 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  /** Compose the protocol for one agent, adding the live persistent-run facts. */
+  /** Compose the static protocol for one agent. */
   const modeText = (agent) => {
     if (!isOn(agent)) return ''
     const goalService = goals()
     const start = goalStartBullet(autoGoal && goalService !== undefined, goalRounds)
-    let persistentBlock = ''
-    if (persistent && goalService !== undefined) {
-      persistentBlock = PERSISTENT_PROTOCOL
-      const view = goalOf(agent)
-      if (view !== undefined && view !== null) {
-        if (view.phase === 'active') {
-          persistentBlock += `\n\n${activeRunText(view, persistentDeadlineMs)}`
-        } else if (view.phase === 'blocked' && view.blockedReason?.code === DEADLINE_BLOCK_CODE) {
-          persistentBlock += `\n\n${deadlineBlockedRunText(view)}`
-        }
-      }
-    }
+    const persistentBlock = persistent && goalService !== undefined ? PERSISTENT_PROTOCOL : ''
     return PROTOCOL
       .replace('__GOAL_START__', () => start)
       .replace('__PERSISTENT__', () => persistentBlock)
+  }
+
+  /**
+   * Compose the small, volatile goal state separately from the protocol. DSH
+   * records a changed system-prompt section as an in-history replacement; a
+   * separate section means a goal change never re-sends the full protocol.
+   */
+  const runStateText = (agent) => {
+    if (!persistent || !isOn(agent) || goals() === undefined) return ''
+    const view = goalOf(agent)
+    if (view === undefined || view === null) return ''
+    if (view.phase === 'active') return activeRunText(view, persistentDeadlineMs)
+    if (view.phase === 'blocked' && view.blockedReason?.code === DEADLINE_BLOCK_CODE) {
+      return deadlineBlockedRunText(view)
+    }
+    if (view.phase === 'blocked' && view.blockedReason?.code === CONTEXT_GUARD_BLOCK_CODE) {
+      return contextBlockedRunText(view)
+    }
+    return ''
   }
 
   // ---- per-agent state, protocol sections, and persistent-run timers ----
@@ -566,6 +915,12 @@ export function apply(ctx, config = {}) {
         text: () => modeText(agent),
         interpolate: false,
       })
+      scope.systemPrompt.section({
+        name: 'codex:run-state',
+        order: SECTION_ORDER + 1,
+        text: () => runStateText(agent),
+        interpolate: false,
+      })
     })
     fibers.set(agent, fiber)
     scheduleTimer(agent)
@@ -653,9 +1008,19 @@ export function apply(ctx, config = {}) {
                 text += `; goal active${view.activation === 'armed' ? '' : ' (disarmed)'}, deadline ${isoTime(deadline)}`
               } else if (view.phase === 'blocked' && view.blockedReason?.code === DEADLINE_BLOCK_CODE) {
                 text += '; previous goal blocked at its time budget — send a new message to start fresh'
+              } else if (view.phase === 'blocked' && view.blockedReason?.code === CONTEXT_GUARD_BLOCK_CODE) {
+                text += '; previous goal blocked by the context guard — reduce context, then clear the goal'
               } else if (view.phase !== 'complete') {
                 text += `; goal ${view.phase}`
               }
+            }
+          }
+          const context = contextInfo(agent)
+          if (context !== undefined) {
+            const percent = Math.round(context.total / context.contextWindow * 100)
+            text += `; context ~${formatTokenCount(context.total)}/${formatTokenCount(context.contextWindow)} tokens (${percent}%)`
+            if (contextGuard && context.hardLimit > 0 && context.total >= context.hardLimit) {
+              text += ' — at context guard'
             }
           }
           return { kind: 'success', text }
@@ -721,6 +1086,23 @@ export function apply(ctx, config = {}) {
     })
   })
 
+  // ---- context guard before a Codex step ----
+  // Calling next() first lets DSH's automatic compaction listeners (and their
+  // pruning/overflow logic) finish before the guard measures the remaining
+  // request. If the next request still cannot fit, we never send it.
+  ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next()
+    if (disposed || decision?.kind !== 'enter' || !contextGuard) return decision
+    if (!isOn(payload.agent)) return decision
+    try {
+      guardContext(payload.agent, decision.messages)
+    } catch (error) {
+      if (error?.code === CONTEXT_GUARD_ERROR_CODE) throw error
+      warn('context guard failed', error)
+    }
+    return decision
+  })
+
   // ---- automatic goal for the first substantive message ----
 
   const createGoalFor = (session, message) => {
@@ -767,6 +1149,24 @@ export function apply(ctx, config = {}) {
         autoGoalDone.delete(session.id)
       } catch (error) {
         ctx.logger?.warn?.(`codex-mode: could not clear the deadline-blocked goal: ${error instanceof Error ? error.message : String(error)}`)
+        return
+      }
+    }
+    // A context-guard block is cleared only after the session has actually
+    // become smaller enough for the new message to fit. Otherwise the user's
+    // next message would hit the same guard and waste another round.
+    if (existing !== undefined && existing !== null
+      && existing.phase === 'blocked'
+      && existing.blockedReason?.code === CONTEXT_GUARD_BLOCK_CODE) {
+      const info = contextInfo(agent)
+      if (info === undefined || info.hardLimit <= 0
+        || info.total >= info.hardLimit) return
+      try {
+        goalService.clear(agent, { id: existing.id, revision: existing.revision })
+        existing = undefined
+        autoGoalDone.delete(session.id)
+      } catch (error) {
+        warn('could not clear the context-blocked goal', error)
         return
       }
     }
