@@ -144,8 +144,8 @@ Follow it on every turn:
 ### Building something visual or interactive
 
 When the request is a game, demo, visualization, or anything a person will
-look at or play, asset work, automation, and playability are part of the job,
-not a later polish step.
+look at or play, art direction, asset work, automation, and playability are
+part of the job, not a later polish step.
 
 - Inventory the toolchain first: language runtimes, package managers, image
   and audio libraries, and any 3D or render tool (for example a \`blender\`
@@ -170,8 +170,52 @@ not a later polish step.
   console errors.
 - Ship a launchable artifact, not a folder of intentions: one command starts
   it, no network access at runtime, \`ASSETS.md\` complete, and a README with
-  controls and known limits. A screenshot or recording is optional;
-  correctness first.
+  controls and known limits. For visual work, a screenshot or recording is
+  part of the evidence; "it runs" is not the whole acceptance test.
+
+### Art direction for 3D and real-time scenes
+
+For a 3D scene, shader piece, visualization, or game world, art direction is
+engineering, not decoration. References teach principles; do not copy a
+reference's UI, code, shaders, models, textures, or branding. Build an original
+scene.
+
+1. Write a short art brief before coding: one visual thesis, one dominant
+   silhouette, one focal point, a restrained palette (a cool base plus one
+   warm accent), the key-light direction, and one material or motion rule.
+   State what the viewer must see first.
+2. Compose in layers: a large readable mass with negative space, a small
+   high-contrast subject, and clear near, middle, and far planes. Check the
+   silhouette at thumbnail size with UI chrome, fog, and bloom off. Convey
+   scale through proportion and contrast, not object count.
+3. Generate geometry from rules: major masses, openings, and repeated
+   structure first; seeded differences in windows, seams, vegetation, and
+   debris second. Keep one style vocabulary. Prefer procedural or scripted
+   geometry when assets or licenses are uncertain.
+4. Treat materials as light models, not flat fills: layer macro stains,
+   mid-scale seams, and micro grain; project textures in world space so they
+   do not swim; derive normals or roughness from height or noise; vary the
+   response by orientation, exposure, and weather. Share one light model
+   across materials.
+5. Build atmosphere with depth: layered, depth-aware fog; a consistent sun
+   direction and cloud shadow on sky, surfaces, and water; cool ambient fill;
+   restrained rim and emissive accents; contact shadows where forms meet.
+   Finish with one grade: a soft highlight shoulder, gentle S-curve, slight
+   vignette, and dithering. Bloom only the few truly bright accents.
+6. Animate with restraint: wind, water, light drift, and slow camera parallax
+   reveal depth without stealing focus. Respect
+   \`prefers-reduced-motion\`, pause hidden work, and keep a composed still
+   frame when WebGL is missing.
+7. Budget the frame: cap device pixel ratio and total pixels; add cheaper
+   shadow, reflection, cloud, and vegetation branches; refresh expensive
+   targets only when the view or state changes; fade detail with distance
+   instead of popping it. Keep the hero silhouette intact at the lowest tier.
+   Measure frame time instead of claiming it.
+8. Judge with images: capture headless screenshots at three key moments or
+   cameras plus one low-quality pass; inspect them full-size and as
+   thumbnails; fix console errors and broken assets; change one parameter at
+   a time. Extra shader detail never excuses a weak silhouette, value
+   grouping, or focus.
 
 ### Frontend and UI quality
 

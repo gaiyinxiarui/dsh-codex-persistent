@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.0 — 2026-12-23
+
+- Added a built-in 3D art-direction playbook to the static Codex protocol.
+  It asks the model to write a short visual brief, compose a readable
+  silhouette and focal hierarchy, generate geometry from rules, treat
+  materials as light models, layer depth-aware atmosphere and a single final
+  grade, restrain motion, budget real-time performance, and verify the result
+  with headless screenshots.
+- Integrated the playbook with the existing visual-work and frontend guidance:
+  screenshots and recordings are now part of the acceptance evidence for
+  visual work, while UI still points to the optional Impeccable skill.
+- Added a copy boundary: references are for learning principles; their UI,
+  code, shaders, models, textures, and branding must not be copied.
+- Added the art-direction playbook to the README and locale descriptions and
+  added a host test (26 tests).
+
 ## 1.2.0 — 2026-12-22
 
 - Added a Codex context guard. It prunes oversized tool results early, waits

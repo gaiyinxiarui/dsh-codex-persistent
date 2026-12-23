@@ -29,6 +29,15 @@ redistributed here. This plugin only checks whether a skill with that name is
 available before pointing the model at it. Any separate installation of
 Impeccable is governed by its own license and notices.
 
+## 3D art-direction study
+
+The protocol's 3D art-direction playbook is original guidance written for this
+plugin after studying general real-time rendering practice and a third-party
+public 3D scene learning pack (巨构AI / jugou.ai). No source code, shaders,
+textures, audio, models, or UI from that project are bundled, copied, or
+reproduced here. The reference informed principles only; this plugin is not
+affiliated with or endorsed by that project.
+
 ## DeepSeek Harness
 
 This repository is a third-party plugin. DeepSeek Harness is a separate project

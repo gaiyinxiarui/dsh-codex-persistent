@@ -1,8 +1,8 @@
 {
   "name": "dsh-codex-persistent",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "module",
-  "description": "Unofficial Codex-style mode for DeepSeek Harness: a full-access permission preset, an operating protocol, persistent goal runs with a wall-clock budget, and a context guard.",
+  "description": "Unofficial Codex-style mode for DeepSeek Harness: a full-access permission preset, an operating protocol with a 3D art-direction playbook, persistent goal runs with a wall-clock budget, and a context guard.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -49,6 +49,8 @@
     "codex-mode",
     "permission-preset",
     "agent-protocol",
+    "3d-art-direction",
+    "realtime-rendering",
     "persistent",
     "goals"
   ],

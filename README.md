@@ -8,7 +8,7 @@ Repository: <https://github.com/gaiyinxiarui/dsh-codex-persistent>
 
 npm: <https://www.npmjs.com/package/dsh-codex-persistent>
 
-> 中文简介：给 DeepSeek Harness 增加 Codex 风格的完全访问权限预设、持续作业协议和带墙钟预算的持久 Goal。非 OpenAI 或 DeepSeek 官方项目；权限很高，请只在信任的仓库中使用。
+> 中文简介：给 DeepSeek Harness 增加 Codex 风格的完全访问权限预设、持续作业协议和带墙钟预算的持久 Goal；协议还内置 3D / 实时视觉美术指导。非 OpenAI 或 DeepSeek 官方项目；权限很高，请只在信任的仓库中使用。
 
 > **Unofficial project.** Not affiliated with, endorsed by, or sponsored by
 > OpenAI or DeepSeek. "OpenAI", "Codex", "DeepSeek", and "DeepSeek Harness" are
@@ -50,8 +50,9 @@ This is one bundle with four cooperating layers:
    the host appends the protocol to that agent's system prompt. It asks the
    model to ground itself in the repository, plan with a todo list, make the
    smallest correct change, verify with the project's own tests or build, work
-   autonomously, use subagents and worktrees when useful, and finish like a pull
-   request. Switching away removes the protocol on the next step.
+   autonomously, use subagents and worktrees when useful, finish like a pull
+   request, and apply the built-in art-direction playbook to 3D and real-time
+   visual work. Switching away removes the protocol on the next step.
 3. **Persistent goals.** An active goal in Codex mode is given a wall-clock
    budget measured from its durable creation time (24 hours by default). The
    host keeps a timer for it and blocks the goal with the stable reason code
@@ -278,6 +279,48 @@ adds a guard around that for Codex mode:
   summarization; if it cannot make enough room, the guard fails safely instead
   of hammering the API with the same request.
 
+## Art direction for 3D scenes
+
+The static protocol includes an original art-direction playbook for 3D
+scenes, shader work, visualizations, and game worlds. It is prompt guidance,
+not a bundled renderer, scene, asset pack, or skill. It sits after the
+general *Building something visual or interactive* checklist and before the
+UI-specific *Frontend and UI quality* section:
+
+- **Brief before code.** Name one visual thesis, a dominant silhouette, one
+  focal point, a restrained palette, the key-light direction, and a material
+  or motion rule. The viewer must have somewhere obvious to look first.
+- **Compose in layers.** Use a large readable mass and negative space, a small
+  high-contrast subject, and clear near/middle/far planes. Judge the
+  silhouette at thumbnail size with fog and bloom off. Scale comes from
+  proportion and contrast, not object count.
+- **Geometry from rules; materials as light models.** Build major masses and
+  repeated structure first, then seeded variation. Layer macro/mid/micro
+  material detail, use world-space texture projection, derive normals or
+  roughness from height/noise, and share one lighting model across surfaces.
+- **Atmosphere and a single grade.** Use depth-aware layered fog, consistent
+  sun direction and cloud shadow, cool ambient fill, restrained warm
+  rim/emissive accents, and contact shadows. Finish with a soft highlight
+  shoulder, gentle S-curve, slight vignette, and dithering; bloom only truly
+  bright accents instead of stacking filters.
+- **Motion and performance budget.** Animate wind, water, light, and camera
+  parallax with restraint; respect `prefers-reduced-motion`, pause hidden
+  work, and keep a composed still when WebGL is missing. Cap DPR/pixels, add
+  cheaper shadow/reflection/cloud/vegetation branches, refresh expensive
+  targets only when state changes, and fade detail with distance.
+- **Judge with images.** Capture headless screenshots at three key moments
+  or cameras plus a low-quality pass; inspect them full-size and as
+  thumbnails. Fix console errors and broken assets, change one parameter at
+  a time, and do not excuse a weak silhouette, value grouping, or focus with
+  more shader detail.
+
+The playbook tells the model to learn visual principles from references,
+never to copy their UI, code, shaders, models, textures, or branding. It is
+general real-time rendering guidance, not a reproduction of any external
+project. It is also independent of the optional Impeccable skill: that skill
+is still the frontend/UI playbook, while this 3D guidance is part of the
+plugin's own protocol.
+
 ## Safety and limits
 
 - **Full access is intentional and real.** `danger-full-access` + `never` means
@@ -349,13 +392,14 @@ Requires Node.js 24 or newer for the tests.
 node --test
 ```
 
-The 25 host tests drive the plugin with fake permission and goal services and
+The 26 host tests drive the plugin with fake permission and goal services and
 cover automatic goal creation, subagent suppression, mode transitions including
 knob-only changes, pause/resume matching, deadline blocking, pause failures,
-unload guards, the optional Impeccable protocol pointer, the context guard,
-early/emergency tool-result pruning, blocked-goal recovery, and the split
-protocol/run-state prompt sections. Client rendering is not covered by the host
-test harness; verify the running page after a reload.
+unload guards, the optional Impeccable protocol pointer, the 3D art-direction
+playbook, the context guard, early/emergency tool-result pruning,
+blocked-goal recovery, and the split protocol/run-state prompt sections.
+Client rendering is not covered by the host test harness; verify the running
+page after a reload.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution notes and
 [SECURITY.md](SECURITY.md) for the security-reporting path.

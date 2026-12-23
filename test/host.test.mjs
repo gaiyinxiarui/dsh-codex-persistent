@@ -728,6 +728,26 @@ test('the protocol points UI work at the optional impeccable skill', async () =>
   }
 })
 
+test('the protocol carries an integrated 3D art-direction playbook', async () => {
+  const h = createHarness({
+    agents: [{ id: 'a', preset: 'codex' }],
+    config: { persistent: false },
+  })
+  try {
+    const text = h.sectionText('a')
+    assert.match(text, /### Art direction for 3D and real-time scenes/)
+    assert.match(text, /one dominant\s+silhouette/)
+    assert.match(text, /prefers-reduced-motion/)
+    assert.match(text, /capture headless screenshots/)
+    assert.match(text, /do not copy a\s+reference's UI/)
+    assert.match(text, /screenshot or recording is\s+part of the evidence/)
+    assert.ok(text.indexOf('### Building something visual or interactive') < text.indexOf('### Art direction for 3D and real-time scenes'))
+    assert.ok(text.indexOf('### Art direction for 3D and real-time scenes') < text.indexOf('### Frontend and UI quality'))
+  } finally {
+    await h.dispose()
+  }
+})
+
 test('trimToolResultContent keeps only the configured head and tail', () => {
   const blocks = [
     { type: 'text', text: 'A'.repeat(3000) },
